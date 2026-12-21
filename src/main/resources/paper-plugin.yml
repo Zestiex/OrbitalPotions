@@ -1,0 +1,7 @@
+name: OrbitalPotions
+version: '${version}'
+main: com.zestiex.orbitalpotions.OrbitalPotionsPlugin
+description: Assigns each player a persistent permanent potion effect selected from a configurable JSON pool.
+api-version: '1.21.11'
+authors:
+  - Zestiex

@@ -1,0 +1,62 @@
+[
+  {
+    "name": "Swiftness",
+    "effect": "minecraft:speed",
+    "strength": 1
+  },
+  {
+    "name": "Haste",
+    "effect": "minecraft:haste",
+    "strength": 2
+  },
+  {
+    "name": "Strength",
+    "effect": "minecraft:strength",
+    "strength": 1
+  },
+  {
+    "name": "Jump Boost",
+    "effect": "minecraft:jump_boost",
+    "strength": 2
+  },
+  {
+    "name": "Regeneration",
+    "effect": "minecraft:regeneration",
+    "strength": 1
+  },
+  {
+    "name": "Resistance",
+    "effect": "minecraft:resistance",
+    "strength": 1
+  },
+  {
+    "name": "Fire Resistance",
+    "effect": "minecraft:fire_resistance",
+    "strength": 1
+  },
+  {
+    "name": "Water Breathing",
+    "effect": "minecraft:water_breathing",
+    "strength": 1
+  },
+  {
+    "name": "Night Vision",
+    "effect": "minecraft:night_vision",
+    "strength": 1
+  },
+  {
+    "name": "Dolphin's Grace",
+    "effect": "minecraft:dolphins_grace",
+    "strength": 1
+  },
+  {
+    "name": "Slow Falling",
+    "effect": "minecraft:slow_falling",
+    "strength": 1
+  },
+  {
+    "name": "Luck",
+    "effect": "minecraft:luck",
+    "strength": 1
+  }
+]
