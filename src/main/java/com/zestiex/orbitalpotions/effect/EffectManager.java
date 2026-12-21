@@ -145,6 +145,21 @@ public final class EffectManager {
     }
 
     /**
+     * Removes the given effect type only if the player currently has an infinite instance of it,
+     * preserving normal finite temporary potions during offline {@code permremove} cleanup.
+     */
+    public void removeInfiniteEffect(@NotNull Player player, @NotNull PotionEffectType effectType) {
+        if (!player.isOnline()) {
+            return;
+        }
+
+        PotionEffect active = player.getPotionEffect(effectType);
+        if (active != null && active.isInfinite()) {
+            removePermanentEffect(player, effectType);
+        }
+    }
+
+    /**
      * Schedules {@link #ensurePermanentEffect(Player)} after {@code delayTicks} on the server main thread.
      */
     public void scheduleRestore(@NotNull Player player, long delayTicks) {

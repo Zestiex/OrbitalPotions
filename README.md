@@ -31,7 +31,8 @@ A lightweight, production-ready **Paper `1.21.11`** Minecraft plugin written in 
 
 ### Features
 
-- **Automatic First-Join Assignment:** Every new player receives one random permanent potion effect from `potion-pool.json` and sees a welcome message displaying their effect and level.
+- **Automatic Join Check & Assignment:** Whenever a non-whitelisted player joins without a valid permanent effect (first join, after `/orbital-potion delete`, or if their stored effect key is no longer recognized), they automatically receive one random permanent potion effect from `potion-pool.json` and see a welcome message displaying their effect and level.
+- **Exclusion Whitelist (`permremove`):** Operators can permanently exclude a player from automatic join assignment with `/orbital-potion permremove <player>`. Excluded players stay without an effect on join until an operator later assigns one via `/orbital-potion add`.
 - **One Permanent Effect Per Player:** Each player can hold at most one permanent effect at a time, persisted across restarts in SQLite.
 - **True Persistence:** Permanent effects survive:
   - Death and respawning
@@ -42,7 +43,7 @@ A lightweight, production-ready **Paper `1.21.11`** Minecraft plugin written in 
   - Removal by other plugins
 - **Vanilla-Friendly Temporary Potions:** Players can drink, splash, or receive normal temporary potions alongside their permanent effect. If a player gets a **stronger temporary potion of the same type**, the stronger potion takes over until it expires or is cleared—then their permanent effect automatically comes back.
 - **Honey Bottle Compatibility:** If a player's permanent effect is **not** Poison, drinking a Honey Bottle clears temporary vanilla Poison exactly like vanilla Minecraft.
-- **Full Brigadier Operator Commands:** `/potion add`, `/potion update`, and `/potion delete` with client-side tab completion, strict level bounds (`1`–`256`), and online/offline/UUID player support.
+- **Full Brigadier Operator Commands:** `/orbital-potion add`, `/orbital-potion update`, `/orbital-potion delete`, and `/orbital-potion permremove` with client-side tab completion, strict level bounds (`1`–`256`), and online/offline/UUID player support.
 - **Zero Bloat:** Reuses Paper's bundled SQLite JDBC driver, Gson, Adventure/MiniMessage, and Brigadier libraries—no shaded dependencies.
 
 ### Requirements
@@ -57,10 +58,10 @@ A lightweight, production-ready **Paper `1.21.11`** Minecraft plugin written in 
 3. Start (or restart) your Paper `1.21.11` server.
 4. On first startup, OrbitalPotions automatically creates:
    - `plugins/OrbitalPotions/potion-pool.json` — the random effect pool
-   - `plugins/OrbitalPotions/players.db` — the SQLite database storing player assignments
+   - `plugins/OrbitalPotions/players.db` — the SQLite database storing player assignments and the exclusion whitelist
 5. Optionally edit `plugins/OrbitalPotions/potion-pool.json` and restart the server to apply changes to the pool.
 
-> **Note:** Editing `potion-pool.json` only affects future first-time joins. Players who already have a saved effect in `players.db` keep their assigned effect unless changed via `/potion add`, `/potion update`, or `/potion delete`.
+> **Note:** Editing `potion-pool.json` only affects future automatic assignments (new players or non-whitelisted players without a valid effect). Players who already have a saved effect in `players.db` keep their assigned effect unless changed via `/orbital-potion add`, `/orbital-potion update`, `/orbital-potion delete`, or `/orbital-potion permremove`.
 
 ### Configuration (`potion-pool.json`)
 
@@ -127,7 +128,8 @@ Invalid entries **never crash server startup**. When OrbitalPotions loads `potio
 
 | Scenario | Behavior |
 | :--- | :--- |
-| **First Join** | Checks `players.db` asynchronously. If no record exists, picks a random entry from `potion-pool.json`, saves it, caches it, applies it with infinite duration (`∞`), and sends a welcome message. |
+| **Join Check (No Effect)** | Checks `players.db` asynchronously on every join. If the player is **not** on the exclusion whitelist and has no valid effect (first join, after `/orbital-potion delete`, or if their stored effect key is unrecognized), picks a random entry from `potion-pool.json`, saves it, caches it, applies it with infinite duration (`∞`), and sends a welcome message. |
+| **Whitelisted Join (`permremove`)** | If the player is on the `effect_whitelist`, joining never auto-assigns an effect and any stale infinite effect left over from an offline `permremove` is stripped once (without touching normal finite temporary potions). |
 | **Returning Join** | Loads the player's existing record from `players.db`, caches it, and ensures the effect is active on the player. |
 | **Visuals & HUD** | Applied with infinite duration (`PotionEffect.INFINITE_DURATION` / `-1`), `ambient = false`, `particles = true`, and `icon = true`. |
 | **Death & Respawn** | Death clears effects normally; OrbitalPotions reapplies the player's permanent effect 1 tick after `PlayerRespawnEvent`. |
@@ -141,43 +143,50 @@ Invalid entries **never crash server startup**. When OrbitalPotions loads `potio
 
 ### Operator Commands
 
-All `/potion` commands are registered via Paper's Brigadier API and are **restricted strictly to server operators** (`source.getSender().isOp()`). Non-OP players do not see or have access to `/potion`.
+All `/orbital-potion` commands are registered via Paper's Brigadier API and are **restricted strictly to server operators** (`source.getSender().isOp()`). Non-OP players do not see or have access to `/orbital-potion`.
 
 All arguments provide tab completion:
 - `<effect>` — Registry-backed Minecraft mob effect keys (client-validated)
 - `<level>` — Integer strictly bounded to `1`–`256`
-- `<player>` — Required target; tab-completes online player names and known player names cached from `players.db` (also accepts raw UUIDs and cached offline player names)
+- `<player>` — Required target; tab-completes online player names and known player names cached from both `player_effects` and `effect_whitelist` in `players.db` (also accepts raw UUIDs and cached offline player names)
 
 #### Command Syntax
 
 | Command | Description |
 | :--- | :--- |
-| `/potion add <effect> <level> <player>` | Assigns `<effect>` at `<level>` (`1`–`256`) as `<player>`'s permanent effect. If the player already has one, it is replaced (cap is 1). |
-| `/potion update <effect> <level> <player>` | Updates `<player>`'s **existing** permanent effect to `<effect>` at `<level>` (`1`–`256`). Reports an error if the player has no permanent effect instead of silently adding one. |
-| `/potion delete <effect> <player>` | Deletes `<player>`'s permanent effect (from SQLite, cache, and active effects if online) **only if it matches `<effect>`**. Reports an error if the player has no effect or holds a different effect. *(Note: no `<level>` argument.)* |
+| `/orbital-potion add <effect> <level> <player>` | Assigns `<effect>` at `<level>` (`1`–`256`) as `<player>`'s permanent effect. Replaces any existing permanent effect (cap is 1) and automatically removes `<player>` from the exclusion whitelist if they were previously excluded by `permremove`. |
+| `/orbital-potion update <effect> <level> <player>` | Updates `<player>`'s **existing** permanent effect to `<effect>` at `<level>` (`1`–`256`). Reports an error if the player has no permanent effect instead of silently adding one. |
+| `/orbital-potion delete <effect> <player>` | Temporarily deletes `<player>`'s permanent effect (from SQLite, cache, and active effects if online) **only if it matches `<effect>`**. Does **not** whitelist the player, so they will automatically receive a new random effect from `potion-pool.json` on their next join. *(Note: no `<level>` argument.)* |
+| `/orbital-potion permremove <player>` | Removes any permanent effect `<player>` has (if online, clears it immediately; if offline, clears any stale infinite instance on next join) and adds them to the persistent **exclusion whitelist** (`effect_whitelist`). They will never automatically receive a random effect on join until an operator explicitly grants one with `/orbital-potion add`. |
+
+#### `delete` vs `permremove`
+
+- Use **`/orbital-potion delete <effect> <player>`** when you want to strip a player's current effect and let them re-roll a new random effect from `potion-pool.json` the next time they join.
+- Use **`/orbital-potion permremove <player>`** when you want a player to stay effect-free permanently across joins, until an operator explicitly runs `/orbital-potion add <effect> <level> <player>`.
 
 #### Examples
 
 ```text
-/potion add minecraft:speed 2 Steve
-/potion update minecraft:haste 3 Steve
-/potion delete minecraft:haste Steve
-/potion add minecraft:night_vision 1 069a79f4-44e9-4726-a5be-fca90e38aaf5
+/orbital-potion add minecraft:speed 2 Steve
+/orbital-potion update minecraft:haste 3 Steve
+/orbital-potion delete minecraft:haste Steve
+/orbital-potion permremove Steve
+/orbital-potion add minecraft:night_vision 1 069a79f4-44e9-4726-a5be-fca90e38aaf5
 ```
 
 All command responses are formatted using Adventure **MiniMessage** with safe placeholder substitution (`Placeholder.unparsed`).
 
 ### Troubleshooting & FAQ
 
-- **A new player joined and didn't receive an effect.**
-  Check console logs for `PoolManager` warnings. Most likely `potion-pool.json` contains malformed JSON or zero valid entries. Fix the file and restart the server.
-- **I used `/potion add` on a player with a level outside `1`–`256`.**
+- **A new or deleted player joined and didn't receive an effect.**
+  First check whether they were added to the exclusion whitelist via `/orbital-potion permremove <player>` (assigning an effect with `/orbital-potion add` lifts the exclusion automatically). Otherwise, check console logs for `PoolManager` warnings—`potion-pool.json` may contain malformed JSON or zero valid entries.
+- **I used `/orbital-potion add` on a player with a level outside `1`–`256`.**
   Brigadier rejects out-of-range values client-side and server-side before execution. Valid display levels are `1` through `256` (mapping to internal amplifiers `0` through `255`).
 - **Can a player have two permanent effects?**
-  No. The database schema enforces one row per `player_uuid` (`PRIMARY KEY`), and `/potion add` replaces any previous permanent effect.
+  No. The database schema enforces one row per `player_uuid` (`PRIMARY KEY`), and `/orbital-potion add` replaces any previous permanent effect.
 - **Where is player data stored?**
   `plugins/OrbitalPotions/players.db` (SQLite database in WAL mode). Note that `players.db-wal` and `players.db-shm` companion files may appear while the server is running—this is normal for SQLite WAL mode. Back up the directory when the server is stopped or via SQLite's backup API.
-- **Why does `/potion add` not find an offline player?**
+- **Why does `/orbital-potion add` (or `permremove`) not find an offline player?**
   Name lookup checks online players first, then `Bukkit.getOfflinePlayerIfCached(name)` (Paper's usercache). For players no longer in the server's usercache, pass their UUID directly.
 
 ---
@@ -195,7 +204,7 @@ flowchart TD
     Storage["StorageManager (SQLite WAL + Online Cache)"]
     Effect["EffectManager (Apply / Restore / Internal Guard)"]
     Listener["EffectListener (Lifecycle + Event Protection)"]
-    Cmd["PotionCommand (Brigadier /potion)"]
+    Cmd["PotionCommand (Brigadier /orbital-potion)"]
     DB[("players.db (SQLite)")]
     Executor["OrbitalPotions-SQLite (Single-Thread Executor)"]
     Cache["ConcurrentHashMap<UUID, PermanentEffect>"]
@@ -222,19 +231,19 @@ flowchart TD
 
 | Class | Responsibility |
 | :--- | :--- |
-| `com.zestiex.orbitalpotions.OrbitalPotionsPlugin` | Lifecycle wiring (`onEnable` / `onDisable`), graceful disable if SQLite initialization fails, Brigadier registration via `LifecycleEvents.COMMANDS`, and reload-safe loading for already-online players. |
+| `com.zestiex.orbitalpotions.OrbitalPotionsPlugin` | Lifecycle wiring (`onEnable` / `onDisable`), graceful disable if SQLite initialization fails, Brigadier registration via `LifecycleEvents.COMMANDS`, and reload-safe loading (including whitelist handling) for already-online players. |
 | `com.zestiex.orbitalpotions.model.PermanentEffect` | Immutable Java 21 `record` holding `(effectKey, effectType, strength)`. Enforces `1 <= strength <= 256`, exposes `amplifier()` (`strength - 1`), and constructs `PotionEffect(type, INFINITE_DURATION, amplifier, false, true, true)`. |
 | `com.zestiex.orbitalpotions.model.PoolEntry` | Immutable `record` representing a validated `potion-pool.json` object `(name, effectKey, effectType, strength)` with conversion to `PermanentEffect`. |
 | `com.zestiex.orbitalpotions.pool.PoolManager` | Generates default `potion-pool.json`, parses JSON via Gson `JsonParser`, validates field types strictly (including rejecting floating-point JSON tokens like `1.0` and `1.5`), resolves keys via `RegistryAccess.registryAccess().getRegistry(RegistryKey.MOB_EFFECT)`, logs warnings for invalid/instant entries, and serves thread-safe random selection via `ThreadLocalRandom` over an immutable `volatile List<PoolEntry>` snapshot. |
-| `com.zestiex.orbitalpotions.storage.StorageManager` | Manages SQLite JDBC lifecycle (`Class.forName("org.sqlite.JDBC")`), configures WAL pragmas, owns the dedicated `OrbitalPotions-SQLite` executor, performs async CRUD (`loadOrAssignEffectAsync`, `saveEffectAsync`, `updateExistingEffectAsync`, `deleteMatchingEffectAsync`, `loadEffectAsync`), maintains `ConcurrentHashMap<UUID, PermanentEffect>` for online players, and caches `knownPlayerNames` in memory for disk-free tab completion. |
-| `com.zestiex.orbitalpotions.effect.EffectManager` | Centralizes mutation and verification of active `PotionEffect`s on players. Guards plugin-initiated removals/applications with `internalModifications` (`ConcurrentHashMap.newKeySet()`) inside `try/finally` so self-updates bypass cancellation. Preserves higher-amplifier temporary potions and schedules 1-tick restoration tasks. |
-| `com.zestiex.orbitalpotions.listener.EffectListener` | Handles `PlayerJoinEvent`, `PlayerQuitEvent`, `PlayerRespawnEvent`, `EntityResurrectEvent`, and `EntityPotionEffectEvent`. Protects only the player's cached permanent effect type while keeping unrelated effects vanilla, avoids cancelling `Cause.EXPIRATION`, and handles temporary higher-level overrides cleanly. |
-| `com.zestiex.orbitalpotions.command.PotionCommand` | Constructs the OP-only `/potion` Brigadier tree using `ArgumentTypes.resource(RegistryKey.MOB_EFFECT)` and `IntegerArgumentType.integer(1, 256)`. Resolves players via exact online lookup, UUID parse, and `Bukkit.getOfflinePlayerIfCached`. Sends MiniMessage feedback with `Placeholder.unparsed`. |
+| `com.zestiex.orbitalpotions.storage.StorageManager` | Manages SQLite JDBC lifecycle (`Class.forName("org.sqlite.JDBC")`), configures WAL pragmas, owns the dedicated `OrbitalPotions-SQLite` executor, keeps `player_effects` and `effect_whitelist` mutually exclusive via transactions (`inTransaction`), performs async CRUD (`loadOrAssignEffectAsync`, `saveEffectAsync`, `updateExistingEffectAsync`, `permRemovePlayerAsync`, `isWhitelistedAsync`, `deleteMatchingEffectAsync`, `loadEffectAsync`), maintains `ConcurrentHashMap<UUID, PermanentEffect>` for online players, and caches `knownPlayerNames` from both tables in memory for disk-free tab completion. |
+| `com.zestiex.orbitalpotions.effect.EffectManager` | Centralizes mutation and verification of active `PotionEffect`s on players. Guards plugin-initiated removals/applications with `internalModifications` (`ConcurrentHashMap.newKeySet()`) inside `try/finally` so self-updates bypass cancellation. Includes `removeInfiniteEffect` so offline `permremove` cleanup only removes infinite instances, preserves higher-amplifier temporary potions, and schedules 1-tick restoration tasks. |
+| `com.zestiex.orbitalpotions.listener.EffectListener` | Handles `PlayerJoinEvent`, `PlayerQuitEvent`, `PlayerRespawnEvent`, `EntityResurrectEvent`, and `EntityPotionEffectEvent`. Respects the exclusion whitelist on join (clearing stale infinite effects once without assigning a new effect), protects only the player's cached permanent effect type while keeping unrelated effects vanilla, avoids cancelling `Cause.EXPIRATION`, and handles temporary higher-level overrides cleanly. |
+| `com.zestiex.orbitalpotions.command.PotionCommand` | Constructs the OP-only `/orbital-potion` Brigadier tree (`ROOT_COMMAND = "orbital-potion"`) with `add`, `update`, `delete`, and `permremove` using `ArgumentTypes.resource(RegistryKey.MOB_EFFECT)` and `IntegerArgumentType.integer(1, 256)`. Resolves players via exact online lookup, UUID parse, and `Bukkit.getOfflinePlayerIfCached`. Sends MiniMessage feedback with `Placeholder.unparsed`. |
 
 ### Threading, Async I/O & Concurrency Model
 
 - **Zero Main-Thread Database I/O:** Every SQLite query and write runs asynchronously on a dedicated single-threaded executor named `OrbitalPotions-SQLite`, returning `CompletableFuture`s.
-- **Causal Ordering & Zero Lock Contention:** Using a single writer thread guarantees sequential execution of overlapping requests (for example, rapid `/potion add` followed by `/potion delete`) and avoids SQLite `SQLITE_BUSY` contention.
+- **Causal Ordering & Zero Lock Contention:** Using a single writer thread guarantees sequential execution of overlapping requests (for example, rapid `/orbital-potion add` followed by `/orbital-potion delete` or `/orbital-potion permremove`) and avoids SQLite `SQLITE_BUSY` contention.
 - **Fast-Lookup Online Cache:** `EntityPotionEffectEvent` and other hot-path listeners only read `ConcurrentHashMap<UUID, PermanentEffect>` in memory—no DB lookups occur during gameplay events.
 - **Main-Thread Re-entry Safety:** All Bukkit/Paper entity and player API mutations happen back on the server main thread via `Bukkit.getScheduler().runTask(...)` / `runTaskLater(...)`, guarded by `plugin.isEnabled()` to prevent `IllegalPluginAccessException` during shutdown.
 - **Fast Join/Quit Race Guard:** After an async `loadOrAssignEffectAsync` completes on join, the main-thread callback re-checks `player.isOnline()`. If the player disconnected while SQLite was reading, the cache entry is evicted immediately instead of leaking.
@@ -252,6 +261,13 @@ CREATE TABLE IF NOT EXISTS player_effects (
     strength    INTEGER NOT NULL CHECK (strength >= 1 AND strength <= 256),
     updated_at  INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS effect_whitelist (
+    player_uuid        TEXT PRIMARY KEY NOT NULL,
+    player_name        TEXT,
+    removed_effect_key TEXT,
+    added_at           INTEGER NOT NULL
+);
 ```
 
 SQLite connection pragmas applied on initialization:
@@ -262,14 +278,16 @@ PRAGMA synchronous=NORMAL;
 PRAGMA busy_timeout=5000;
 ```
 
+- **Mutual Exclusivity:** `permRemovePlayerAsync` atomically deletes from `player_effects` and upserts into `effect_whitelist` inside a single SQLite transaction. `saveEffectAsync` (and defensively `updateExistingEffectAsync`) removes any row from `effect_whitelist` in the same transaction when setting an effect.
+- **Offline `permremove` Cleanup:** `effect_whitelist.removed_effect_key` stores the effect key removed from `player_effects` so if the player was offline during `/orbital-potion permremove`, their next join resolves and strips any stale infinite instance saved in vanilla `playerdata` (via `EffectManager.removeInfiniteEffect`) and then clears `removed_effect_key` to `NULL`.
 - **Paper Isolated Classloader Compatibility:** `StorageManager.initialize()` explicitly calls `Class.forName("org.sqlite.JDBC")` prior to `DriverManager.getConnection(...)` so Paper's isolated plugin classloader registers the bundled SQLite driver cleanly without shading `sqlite-jdbc` into the plugin JAR.
-- **Resilient Unknown Effect Handling:** If a previously stored `effect_key` is later unrecognized by the server's registry, `loadOrAssignEffectAsync` logs a warning instead of throwing, and `/potion update` / `/potion delete` can still operate on the underlying row key.
+- **Resilient Unknown Effect Handling:** If a previously stored `effect_key` is later unrecognized by the server's registry, `loadOrAssignEffectAsync` logs a warning and automatically replaces it with a new valid entry from `potion-pool.json` (unless the player is whitelisted).
 
 ### Event Protection State Machine
 
 | Event | Priority | Behavior |
 | :--- | :--- | :--- |
-| `PlayerJoinEvent` | `MONITOR` | Async `loadOrAssignEffectAsync`; on main thread verifies `player.isOnline()`, caches effect, calls `ensurePermanentEffect`, sends welcome message if newly assigned. |
+| `PlayerJoinEvent` | `MONITOR` | Async `loadOrAssignEffectAsync`; on main thread verifies `player.isOnline()`. If whitelisted, evicts cache and clears any pending stale infinite effect (`removeInfiniteEffect`). Otherwise caches the existing or newly assigned effect, calls `ensurePermanentEffect`, and sends a welcome message if newly assigned. |
 | `PlayerQuitEvent` | `MONITOR` | Immediately evicts player UUID from `onlineCache`. |
 | `PlayerRespawnEvent` | `MONITOR` | Schedules `ensurePermanentEffect(player)` 1 tick later so entity state is initialized. |
 | `EntityResurrectEvent` | `MONITOR` (`ignoreCancelled = true`) | For players with a cached effect, schedules `ensurePermanentEffect(player)` 1 tick later. |
@@ -292,7 +310,7 @@ PRAGMA busy_timeout=5000;
 ### Paper 1.21.11 API Integration
 
 - **Plugin Descriptor:** Uses `paper-plugin.yml` (`api-version: '1.21.11'`) with no legacy `plugin.yml` or `commands:` section.
-- **Command Registration:** Registers `/potion` using `getLifecycleManager().registerEventHandler(LifecycleEvents.COMMANDS, ...)`.
+- **Command Registration:** Registers `/orbital-potion` using `getLifecycleManager().registerEventHandler(LifecycleEvents.COMMANDS, ...)`.
 - **Registry Argument & Lookup:** Uses `ArgumentTypes.resource(RegistryKey.MOB_EFFECT)` in Brigadier for native client-side completions/validation, and `RegistryAccess.registryAccess().getRegistry(RegistryKey.MOB_EFFECT)` with Adventure `Key` for `potion-pool.json` parsing.
 - **Adventure Messaging:** Uses `MiniMessage` with `Placeholder.unparsed(...)` across welcome and command feedback messages to prevent accidental tag injection.
 - **Offline Player Resolution:** Prefers `Bukkit.getPlayerExact`, falls back to UUID parsing (`Bukkit.getPlayer` / `Bukkit.getOfflinePlayer`), then `Bukkit.getOfflinePlayerIfCached` (never performs blocking Mojang HTTP lookups on the main thread).
@@ -315,8 +333,9 @@ build/libs/OrbitalPotions-1.0.0.jar
 Compilation enables `-Xlint:deprecation` targeting Java release `21` and executes the JUnit 5 test suite:
 - `PermanentEffectTest` — strength bounds (`1..256`), amplifier conversion (`0..255`), and `PotionEffect` flags.
 - `PoolManagerTest` — default `potion-pool.json` generation, strict validation, warning logging for invalid/instant entries, and malformed JSON resilience.
-- `StorageManagerTest` — real SQLite integration tests in `@TempDir` covering first-join assignment vs. repeat join, `save`/`replace`, `update` error-on-missing, `delete` existence/mismatch checks, reopen persistence, and cache eviction.
-- `EffectListenerTest` — Mockito verification of `MILK`, `TOTEM`, `COMMAND`, `PLUGIN`, `FOOD` (Honey Bottle with/without permanent Poison), `DEATH`, `EXPIRATION` non-cancellation + 1-tick restore, temporary higher-level overrides, weaker/finite `Action.CHANGED` cancellation, respawn/resurrect scheduling, internal modification bypass, and quit cache eviction.
+- `StorageManagerTest` — real SQLite integration tests in `@TempDir` covering first-join assignment vs. repeat join, automatic reassignment after `delete`, `permremove` exclusion whitelist + one-shot `effectToClear` + atomic re-add removal, `save`/`replace`, `update` error-on-missing, `delete` existence/mismatch checks, reopen persistence of both tables, and cache eviction.
+- `EffectListenerTest` — Mockito verification of `PlayerJoinEvent` auto-assign and whitelist skip (clearing only stale infinite effects), `MILK`, `TOTEM`, `COMMAND`, `PLUGIN`, `FOOD` (Honey Bottle with/without permanent Poison), `DEATH`, `EXPIRATION` non-cancellation + 1-tick restore, temporary higher-level overrides, weaker/finite `Action.CHANGED` cancellation, respawn/resurrect scheduling, internal modification bypass, and quit cache eviction.
+- `PotionCommandTest` — verifies `PotionCommand.ROOT_COMMAND` is `"orbital-potion"`.
 
 ### Releasing
 
@@ -354,6 +373,7 @@ OrbitalPotions/
 ├── settings.gradle.kts
 ├── gradlew / gradlew.bat
 ├── gradle/wrapper/
+├── AGENTS.md
 ├── README.md
 └── src/
     ├── main/
@@ -372,6 +392,7 @@ OrbitalPotions/
     └── test/
         ├── java/com/zestiex/orbitalpotions/
         │   ├── TestRegistryAccess.java
+        │   ├── command/PotionCommandTest.java
         │   ├── listener/EffectListenerTest.java
         │   ├── model/PermanentEffectTest.java
         │   ├── pool/PoolManagerTest.java

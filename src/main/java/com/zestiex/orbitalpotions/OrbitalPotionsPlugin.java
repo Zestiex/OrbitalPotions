@@ -89,6 +89,13 @@ public final class OrbitalPotionsPlugin extends JavaPlugin {
                                 storageManager.evictCache(uuid);
                                 return;
                             }
+                            if (result.whitelisted()) {
+                                storageManager.evictCache(uuid);
+                                if (result.effectToClear() != null) {
+                                    effectManager.removeInfiniteEffect(player, result.effectToClear());
+                                }
+                                return;
+                            }
                             if (result.effect() != null) {
                                 storageManager.cacheEffect(uuid, result.effect());
                                 effectManager.ensurePermanentEffect(player);

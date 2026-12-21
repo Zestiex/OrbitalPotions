@@ -36,9 +36,12 @@ import java.util.concurrent.CompletableFuture;
 import java.util.logging.Level;
 
 /**
- * Registers the OP-only {@code /potion} Brigadier command tree with {@code add}, {@code update}, and {@code delete}.
+ * Registers the OP-only {@code /orbital-potion} Brigadier command tree with
+ * {@code add}, {@code update}, {@code delete}, and {@code permremove}.
  */
 public final class PotionCommand {
+    public static final String ROOT_COMMAND = "orbital-potion";
+
     private static final MiniMessage MINI_MESSAGE = MiniMessage.miniMessage();
     private static final String PREFIX = "<gold>OrbitalPotions</gold> <dark_gray>»</dark_gray> ";
 
@@ -57,10 +60,10 @@ public final class PotionCommand {
     }
 
     /**
-     * Builds the root {@code /potion} Brigadier command node.
+     * Builds the root {@code /orbital-potion} Brigadier command node.
      */
     public @NotNull LiteralCommandNode<CommandSourceStack> build() {
-        return Commands.literal("potion")
+        return Commands.literal(ROOT_COMMAND)
                 .requires(source -> source.getSender().isOp())
                 .then(Commands.literal("add")
                         .then(Commands.argument("effect", ArgumentTypes.resource(RegistryKey.MOB_EFFECT))
@@ -81,6 +84,10 @@ public final class PotionCommand {
                                 .then(Commands.argument("player", StringArgumentType.word())
                                         .suggests(this::suggestPlayers)
                                         .executes(this::executeDelete))))
+                .then(Commands.literal("permremove")
+                        .then(Commands.argument("player", StringArgumentType.word())
+                                .suggests(this::suggestPlayers)
+                                .executes(this::executePermRemove)))
                 .build();
     }
 
@@ -122,6 +129,13 @@ public final class PotionCommand {
                                 Placeholder.unparsed("player", target.displayName()),
                                 Placeholder.unparsed("previous", result.previousEffect().effectKey()),
                                 Placeholder.unparsed("prev_level", String.valueOf(result.previousEffect().strength())));
+                    } else if (result.removedFromWhitelist()) {
+                        sendSuccess(sender,
+                                "Assigned permanent effect <aqua><effect></aqua> <yellow>Level <level></yellow> to <white><player></white> "
+                                        + "<gray>(removed from exclusion whitelist).</gray>",
+                                Placeholder.unparsed("effect", permanent.effectKey()),
+                                Placeholder.unparsed("level", String.valueOf(permanent.strength())),
+                                Placeholder.unparsed("player", target.displayName()));
                     } else {
                         sendSuccess(sender,
                                 "Assigned permanent effect <aqua><effect></aqua> <yellow>Level <level></yellow> to <white><player></white>.",
@@ -159,7 +173,7 @@ public final class PotionCommand {
 
                     if (!result.updated()) {
                         sendError(sender,
-                                "<white><player></white> does not have a permanent effect to update. Use <yellow>/potion add</yellow> instead.",
+                                "<white><player></white> does not have a permanent effect to update. Use <yellow>/orbital-potion add</yellow> instead.",
                                 Placeholder.unparsed("player", target.displayName()));
                         return;
                     }
@@ -203,6 +217,53 @@ public final class PotionCommand {
                     }
 
                     handleDeleteResult(sender, target, requestedKey, effectType, result);
+                }));
+
+        return Command.SINGLE_SUCCESS;
+    }
+
+    private int executePermRemove(CommandContext<CommandSourceStack> context) {
+        CommandSender sender = context.getSource().getSender();
+        String playerInput = StringArgumentType.getString(context, "player");
+
+        TargetPlayer target = resolveTarget(playerInput);
+        if (target == null) {
+            sendError(sender, "Unknown player <yellow><input></yellow>. Use an online player name, cached offline player name, or UUID.",
+                    Placeholder.unparsed("input", playerInput));
+            return 0;
+        }
+
+        storageManager.permRemovePlayerAsync(target.uuid(), target.knownName())
+                .whenComplete((result, throwable) -> runOnMainThread(() -> {
+                    if (throwable != null) {
+                        plugin.getLogger().log(Level.SEVERE, "Failed to permanently remove effect for " + target.uuid(), throwable);
+                        sendError(sender, "Failed to exclude <yellow><player></yellow>. Check console logs.",
+                                Placeholder.unparsed("player", target.displayName()));
+                        return;
+                    }
+
+                    storageManager.evictCache(target.uuid());
+                    Player online = Bukkit.getPlayer(target.uuid());
+                    if (online != null && online.isOnline() && result.previousEffect() != null) {
+                        effectManager.removePermanentEffect(online, result.previousEffect().effectType());
+                    }
+
+                    if (result.previousEffectKey() != null) {
+                        sendSuccess(sender,
+                                "Removed permanent effect <aqua><effect></aqua> from <white><player></white> "
+                                        + "and added them to the exclusion whitelist.",
+                                Placeholder.unparsed("effect", result.previousEffectKey()),
+                                Placeholder.unparsed("player", target.displayName()));
+                    } else if (result.alreadyWhitelisted()) {
+                        sendSuccess(sender,
+                                "<white><player></white> is already on the exclusion whitelist and has no permanent effect.",
+                                Placeholder.unparsed("player", target.displayName()));
+                    } else {
+                        sendSuccess(sender,
+                                "Added <white><player></white> to the exclusion whitelist. "
+                                        + "They will not automatically receive an effect on join.",
+                                Placeholder.unparsed("player", target.displayName()));
+                    }
                 }));
 
         return Command.SINGLE_SUCCESS;
