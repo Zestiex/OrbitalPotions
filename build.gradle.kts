@@ -3,7 +3,6 @@ plugins {
 }
 
 group = "com.zestiex.orbitalpotions"
-version = "1.0.0"
 
 java {
     toolchain {
