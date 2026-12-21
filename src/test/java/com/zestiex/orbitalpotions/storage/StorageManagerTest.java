@@ -182,4 +182,112 @@ class StorageManagerTest {
         assertEquals("minecraft:haste", loaded.effectKey());
         assertEquals(4, loaded.strength());
     }
+
+    @Test
+    void reassignsFromPoolOnJoinAfterDelete() {
+        UUID uuid = UUID.randomUUID();
+        storageManager.loadOrAssignEffectAsync(
+                uuid,
+                "Frank",
+                () -> Optional.of(new PoolEntry("Swiftness", "minecraft:speed", speed, 1))
+        ).join();
+
+        DeleteResult deleted = storageManager.deleteMatchingEffectAsync(uuid, speed).join();
+        assertEquals(DeleteStatus.DELETED, deleted.status());
+        assertTrue(storageManager.loadEffectAsync(uuid).join().isEmpty());
+
+        JoinLoadResult rejoined = storageManager.loadOrAssignEffectAsync(
+                uuid,
+                "Frank",
+                () -> Optional.of(new PoolEntry("Haste", "minecraft:haste", haste, 2))
+        ).join();
+
+        assertFalse(rejoined.whitelisted());
+        assertTrue(rejoined.newlyAssigned());
+        assertEquals("Haste", rejoined.poolName());
+        assertNotNull(rejoined.effect());
+        assertEquals("minecraft:haste", rejoined.effect().effectKey());
+        assertEquals(2, rejoined.effect().strength());
+    }
+
+    @Test
+    void permRemoveExcludesPlayerFromJoinAutoAssignUntilReAddedByCommand() throws SQLException {
+        UUID uuid = UUID.randomUUID();
+        AtomicInteger supplierCalls = new AtomicInteger();
+
+        storageManager.saveEffectAsync(uuid, "Grace", PermanentEffect.of(speed, 2)).join();
+        assertFalse(storageManager.isWhitelistedAsync(uuid).join());
+
+        StorageManager.PermRemoveResult firstRemove = storageManager.permRemovePlayerAsync(uuid, "Grace").join();
+        assertFalse(firstRemove.alreadyWhitelisted());
+        assertNotNull(firstRemove.previousEffect());
+        assertEquals("minecraft:speed", firstRemove.previousEffect().effectKey());
+        assertEquals("minecraft:speed", firstRemove.previousEffectKey());
+        assertTrue(storageManager.isWhitelistedAsync(uuid).join());
+        assertTrue(storageManager.loadEffectAsync(uuid).join().isEmpty());
+
+        // Second permremove reports already whitelisted without clearing pending removed_effect_key.
+        StorageManager.PermRemoveResult secondRemove = storageManager.permRemovePlayerAsync(uuid, "Grace").join();
+        assertTrue(secondRemove.alreadyWhitelisted());
+        assertNull(secondRemove.previousEffect());
+        assertNull(secondRemove.previousEffectKey());
+
+        // First join after offline permremove returns effectToClear once and never rolls a new effect.
+        JoinLoadResult firstJoin = storageManager.loadOrAssignEffectAsync(
+                uuid,
+                "GraceNew",
+                () -> {
+                    supplierCalls.incrementAndGet();
+                    return Optional.of(new PoolEntry("Haste", "minecraft:haste", haste, 1));
+                }
+        ).join();
+        assertTrue(firstJoin.whitelisted());
+        assertFalse(firstJoin.newlyAssigned());
+        assertNull(firstJoin.effect());
+        assertEquals(speed, firstJoin.effectToClear());
+        assertEquals(0, supplierCalls.get());
+        assertEquals("GraceNew", storageManager.getKnownPlayerNames().get(uuid));
+
+        // Subsequent join still skips assignment and no longer asks to clear the old effect.
+        JoinLoadResult secondJoin = storageManager.loadOrAssignEffectAsync(
+                uuid,
+                "GraceNew",
+                () -> {
+                    supplierCalls.incrementAndGet();
+                    return Optional.of(new PoolEntry("Haste", "minecraft:haste", haste, 1));
+                }
+        ).join();
+        assertTrue(secondJoin.whitelisted());
+        assertNull(secondJoin.effectToClear());
+        assertEquals(0, supplierCalls.get());
+
+        // Reopen DB to confirm whitelist and known name persist across restarts.
+        storageManager.shutdown();
+        Logger logger = Logger.getLogger("StorageManagerTest-WhitelistReopen-" + System.nanoTime());
+        logger.setUseParentHandlers(false);
+        storageManager = new StorageManager(tempDir, logger, registry::get);
+        storageManager.initialize();
+        assertTrue(storageManager.isWhitelistedAsync(uuid).join());
+        assertEquals("GraceNew", storageManager.getKnownPlayerNames().get(uuid));
+
+        // Assigning via command (saveEffectAsync) lifts the whitelist entry atomically.
+        SaveResult reAdded = storageManager.saveEffectAsync(uuid, "GraceNew", PermanentEffect.of(strength, 3)).join();
+        assertTrue(reAdded.removedFromWhitelist());
+        assertFalse(storageManager.isWhitelistedAsync(uuid).join());
+
+        JoinLoadResult afterAddJoin = storageManager.loadOrAssignEffectAsync(
+                uuid,
+                "GraceNew",
+                () -> {
+                    supplierCalls.incrementAndGet();
+                    return Optional.of(new PoolEntry("Haste", "minecraft:haste", haste, 1));
+                }
+        ).join();
+        assertFalse(afterAddJoin.whitelisted());
+        assertFalse(afterAddJoin.newlyAssigned());
+        assertNotNull(afterAddJoin.effect());
+        assertEquals("minecraft:strength", afterAddJoin.effect().effectKey());
+        assertEquals(3, afterAddJoin.effect().strength());
+        assertEquals(0, supplierCalls.get());
+    }
 }

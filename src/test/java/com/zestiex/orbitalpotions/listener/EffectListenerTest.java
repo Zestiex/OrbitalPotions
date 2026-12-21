@@ -10,6 +10,7 @@ import org.bukkit.event.entity.EntityPotionEffectEvent;
 import org.bukkit.event.entity.EntityPotionEffectEvent.Action;
 import org.bukkit.event.entity.EntityPotionEffectEvent.Cause;
 import org.bukkit.event.entity.EntityResurrectEvent;
+import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.potion.PotionEffect;
@@ -19,6 +20,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -30,7 +33,9 @@ import java.util.logging.Logger;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -44,6 +49,7 @@ class EffectListenerTest {
     private StorageManager storageManager;
     private EffectManager effectManager;
     private EffectListener listener;
+    private PoolManager poolManager;
     private List<ScheduledTask> scheduledTasks;
     private Player player;
     private UUID playerUuid;
@@ -73,12 +79,13 @@ class EffectListenerTest {
         effectManager = new EffectManager(storageManager, (runnable, delay) ->
                 scheduledTasks.add(new ScheduledTask(runnable, delay)));
 
-        PoolManager poolManager = new PoolManager(tempDir, logger, registry::get);
+        poolManager = new PoolManager(tempDir, logger, registry::get);
         listener = new EffectListener(poolManager, storageManager, effectManager, logger, Runnable::run);
 
         playerUuid = UUID.randomUUID();
         player = mock(Player.class);
         when(player.getUniqueId()).thenReturn(playerUuid);
+        when(player.getName()).thenReturn("TestPlayer");
         when(player.isOnline()).thenReturn(true);
         when(player.isDead()).thenReturn(false);
     }
@@ -249,5 +256,80 @@ class EffectListenerTest {
         listener.onPlayerQuit(quitEvent);
 
         assertTrue(storageManager.getCachedEffect(playerUuid).isEmpty());
+    }
+
+    @Test
+    void onPlayerJoinAutoAssignsFromPoolWhenMissing() throws Exception {
+        Files.writeString(
+                tempDir.resolve(PoolManager.POOL_FILE_NAME),
+                """
+                [
+                  { "name": "Swiftness", "effect": "minecraft:speed", "strength": 1 }
+                ]
+                """,
+                StandardCharsets.UTF_8
+        );
+        poolManager.load();
+
+        PlayerJoinEvent joinEvent = mock(PlayerJoinEvent.class);
+        when(joinEvent.getPlayer()).thenReturn(player);
+        when(player.getPotionEffect(speed)).thenReturn(null);
+
+        listener.onPlayerJoin(joinEvent);
+        // Wait for single-threaded SQLite executor to complete the async join write.
+        PermanentEffect stored = storageManager.loadEffectAsync(playerUuid).join().orElseThrow();
+
+        assertEquals("minecraft:speed", stored.effectKey());
+        assertEquals(1, stored.strength());
+        assertTrue(storageManager.getCachedEffect(playerUuid).isPresent());
+        verify(player).addPotionEffect(stored.toPotionEffect());
+    }
+
+    @Test
+    void onPlayerJoinSkipsWhitelistedPlayerAndClearsOnlyStaleInfiniteEffect() throws Exception {
+        Files.writeString(
+                tempDir.resolve(PoolManager.POOL_FILE_NAME),
+                """
+                [
+                  { "name": "Swiftness", "effect": "minecraft:speed", "strength": 1 }
+                ]
+                """,
+                StandardCharsets.UTF_8
+        );
+        poolManager.load();
+
+        PermanentEffect permanentSpeed = PermanentEffect.of(speed, 1);
+        storageManager.saveEffectAsync(playerUuid, "TestPlayer", permanentSpeed).join();
+        storageManager.permRemovePlayerAsync(playerUuid, "TestPlayer").join();
+
+        // First join with a stale infinite effect removes it and does not assign a new one.
+        when(player.getPotionEffect(speed)).thenReturn(permanentSpeed.toPotionEffect());
+        PlayerJoinEvent joinEvent = mock(PlayerJoinEvent.class);
+        when(joinEvent.getPlayer()).thenReturn(player);
+
+        listener.onPlayerJoin(joinEvent);
+        assertTrue(storageManager.loadEffectAsync(playerUuid).join().isEmpty());
+        assertTrue(storageManager.getCachedEffect(playerUuid).isEmpty());
+        verify(player).removePotionEffect(speed);
+        verify(player, never()).addPotionEffect(any());
+
+        // Offline permremove followed by join with a finite temporary potion leaves the temp potion intact.
+        UUID finitePlayerUuid = UUID.randomUUID();
+        Player finitePlayer = mock(Player.class);
+        when(finitePlayer.getUniqueId()).thenReturn(finitePlayerUuid);
+        when(finitePlayer.getName()).thenReturn("FinitePlayer");
+        when(finitePlayer.isOnline()).thenReturn(true);
+        PotionEffect finiteSpeed = new PotionEffect(speed, 600, 0, false, true, true);
+        when(finitePlayer.getPotionEffect(speed)).thenReturn(finiteSpeed);
+
+        storageManager.saveEffectAsync(finitePlayerUuid, "FinitePlayer", permanentSpeed).join();
+        storageManager.permRemovePlayerAsync(finitePlayerUuid, "FinitePlayer").join();
+
+        PlayerJoinEvent finiteJoinEvent = mock(PlayerJoinEvent.class);
+        when(finiteJoinEvent.getPlayer()).thenReturn(finitePlayer);
+        listener.onPlayerJoin(finiteJoinEvent);
+        assertTrue(storageManager.loadEffectAsync(finitePlayerUuid).join().isEmpty());
+        verify(finitePlayer, never()).removePotionEffect(speed);
+        verify(finitePlayer, never()).addPotionEffect(any());
     }
 }

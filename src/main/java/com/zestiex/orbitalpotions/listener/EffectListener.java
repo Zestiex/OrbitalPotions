@@ -102,6 +102,14 @@ public final class EffectListener implements Listener {
                             return;
                         }
 
+                        if (result.whitelisted()) {
+                            storageManager.evictCache(uuid);
+                            if (result.effectToClear() != null) {
+                                effectManager.removeInfiniteEffect(player, result.effectToClear());
+                            }
+                            return;
+                        }
+
                         PermanentEffect effect = result.effect();
                         if (effect == null) {
                             return;
