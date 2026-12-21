@@ -22,6 +22,7 @@ A lightweight, production-ready **Paper `1.21.11`** Minecraft plugin written in 
   - [Event Protection State Machine](#event-protection-state-machine)
   - [Paper 1.21.11 API Integration](#paper-12111-api-integration)
   - [Building from Source & Testing](#building-from-source--testing)
+  - [Releasing](#releasing)
   - [Project Layout](#project-layout)
 
 ---
@@ -51,7 +52,7 @@ A lightweight, production-ready **Paper `1.21.11`** Minecraft plugin written in 
 
 ### Installation
 
-1. Download or [build](#building-from-source--testing) `OrbitalPotions-1.0.0.jar`.
+1. Download the latest `OrbitalPotions-<version>.jar` from the GitHub **Releases** page, or [build](#building-from-source--testing) it from source.
 2. Place the JAR into your server's `plugins/` folder.
 3. Start (or restart) your Paper `1.21.11` server.
 4. On first startup, OrbitalPotions automatically creates:
@@ -317,11 +318,39 @@ Compilation enables `-Xlint:deprecation` targeting Java release `21` and execute
 - `StorageManagerTest` — real SQLite integration tests in `@TempDir` covering first-join assignment vs. repeat join, `save`/`replace`, `update` error-on-missing, `delete` existence/mismatch checks, reopen persistence, and cache eviction.
 - `EffectListenerTest` — Mockito verification of `MILK`, `TOTEM`, `COMMAND`, `PLUGIN`, `FOOD` (Honey Bottle with/without permanent Poison), `DEATH`, `EXPIRATION` non-cancellation + 1-tick restore, temporary higher-level overrides, weaker/finite `Action.CHANGED` cancellation, respawn/resurrect scheduling, internal modification bypass, and quit cache eviction.
 
+### Releasing
+
+OrbitalPotions includes an automated GitHub Actions workflow ([`.github/workflows/release.yml`](.github/workflows/release.yml)) that builds with Java 21, runs the full test suite, verifies the plugin JAR exists, and publishes a GitHub Release with the built artifact attached, compatibility/installation notes, and auto-generated changelog notes (`--generate-notes`).
+
+The default project version is stored in [`gradle.properties`](gradle.properties) (currently `version=1.0.0`).
+
+#### Option 1: Push a Version Tag (`v*`)
+
+1. Update `version=` in `gradle.properties` and commit the change to `main`.
+2. Create and push a Git tag starting with `v` followed by a digit (for example, `v1.0.0` or `v1.1.0-rc.1`):
+
+```bash
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+#### Option 2: Manual Workflow Dispatch
+
+1. Open the repository on GitHub and go to **Actions → Release → Run workflow**.
+2. Choose the branch to build from.
+3. Configure the optional inputs:
+   - **`tag`** *(string, optional)*: Override the release tag. If left empty, it defaults to `v<version>` read from `gradle.properties`. Must match `^v[0-9]`.
+   - **`prerelease`** *(boolean, optional, default `false`)*: Mark the published GitHub Release as a prerelease.
+4. Click **Run workflow**. Manual runs pass `--target "${GITHUB_SHA}"` so the created tag points to the exact commit built.
+
 ### Project Layout
 
 ```text
 OrbitalPotions/
+├── .github/workflows/
+│   └── release.yml
 ├── build.gradle.kts
+├── gradle.properties
 ├── settings.gradle.kts
 ├── gradlew / gradlew.bat
 ├── gradle/wrapper/
